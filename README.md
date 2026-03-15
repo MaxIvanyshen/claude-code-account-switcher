@@ -18,8 +18,8 @@ Claude Code respects the `CLAUDE_CONFIG_DIR` environment variable. **ccs** creat
 ## Install
 
 ```bash
-git clone https://github.com/mxmztsv/ccs.git
-cd ccs
+git clone https://github.com/MaxIvanyshen/claude-code-account-switcher.git
+cd claude-code-account-switcher
 bash install.sh
 ```
 
