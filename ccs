@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+# ccs - Claude Code Account Switcher
+# Manage multiple Claude Code profiles with isolated credentials
+
+set -euo pipefail
+
+VERSION="1.0.0"
+PROFILES_DIR="${HOME}/.claude-profiles"
+ACTIVE_FILE="${PROFILES_DIR}/.active"
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[0;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m' # No Color
+
+# ─── Helpers ───────────────────────────────────────────────────────────────────
+
+ensure_profiles_dir() {
+  mkdir -p "$PROFILES_DIR"
+}
+
+get_active() {
+  if [[ -f "$ACTIVE_FILE" ]]; then
+    cat "$ACTIVE_FILE"
+  else
+    echo ""
+  fi
+}
+
+profile_exists() {
+  [[ -d "${PROFILES_DIR}/$1" ]]
+}
+
+profile_dir() {
+  echo "${PROFILES_DIR}/$1"
+}
+
+die() {
+  echo -e "${RED}error:${NC} $1" >&2
+  exit 1
+}
+
+# ─── Commands ──────────────────────────────────────────────────────────────────
+
+cmd_list() {
+  ensure_profiles_dir
+  local active
+  active=$(get_active)
+  local profiles
+  profiles=$(find "$PROFILES_DIR" -mindepth 1 -maxdepth 1 -type d -not -name '.*' | sort)
+
+  if [[ -z "$profiles" ]]; then
+    echo -e "${DIM}No profiles yet. Create one with:${NC}"
+    echo -e "  ${CYAN}ccs add <name>${NC}"
+    return
+  fi
+
+  echo -e "${BOLD}Profiles${NC}"
+  echo ""
+  while IFS= read -r dir; do
+    local name
+    name=$(basename "$dir")
+    if [[ "$name" == "$active" ]]; then
+      echo -e "  ${GREEN}● ${BOLD}${name}${NC} ${DIM}(active)${NC}"
+    else
+      echo -e "  ${DIM}○${NC} ${name}"
+    fi
+  done <<< "$profiles"
+  echo ""
+}
+
+cmd_add() {
+  local name="$1"
+  ensure_profiles_dir
+
+  # Validate name
+  if [[ ! "$name" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+    die "Profile name must contain only letters, numbers, hyphens, and underscores"
+  fi
+
+  if profile_exists "$name"; then
+    die "Profile '${name}' already exists"
+  fi
+
+  local dir
+  dir=$(profile_dir "$name")
+  mkdir -p "$dir"
+
+  echo -e "${GREEN}Created profile '${name}'${NC}"
+  echo ""
+  echo -e "Now log in to the account for this profile:"
+  echo -e "  ${CYAN}ccs login ${name}${NC}"
+  echo ""
+
+  # If no active profile, set this one
+  if [[ -z "$(get_active)" ]]; then
+    echo "$name" > "$ACTIVE_FILE"
+    echo -e "${DIM}Set as active profile (first profile)${NC}"
+  fi
+}
+
+cmd_login() {
+  local name="$1"
+
+  if ! profile_exists "$name"; then
+    die "Profile '${name}' does not exist. Create it first with: ccs add ${name}"
+  fi
+
+  local dir
+  dir=$(profile_dir "$name")
+
+  echo -e "${BLUE}Logging in to profile '${name}'...${NC}"
+  echo -e "${DIM}This will open your browser. Log in with the account for this profile.${NC}"
+  echo ""
+
+  CLAUDE_CONFIG_DIR="$dir" claude /login
+}
+
+cmd_use() {
+  local name="$1"
+
+  if ! profile_exists "$name"; then
+    die "Profile '${name}' does not exist. Available profiles:"
+    cmd_list
+    exit 1
+  fi
+
+  echo "$name" > "$ACTIVE_FILE"
+  echo -e "${GREEN}Switched to profile '${name}'${NC}"
+  echo ""
+  echo -e "${DIM}Next time you run 'claude' via the wrapper, it will use this profile.${NC}"
+  echo -e "${DIM}Or run directly: ${CYAN}ccs run${NC}"
+}
+
+cmd_remove() {
+  local name="$1"
+
+  if ! profile_exists "$name"; then
+    die "Profile '${name}' does not exist"
+  fi
+
+  local active
+  active=$(get_active)
+  if [[ "$name" == "$active" ]]; then
+    die "Cannot remove active profile. Switch to another profile first with: ccs use <other>"
+  fi
+
+  echo -e "${YELLOW}This will permanently delete profile '${name}' and all its data.${NC}"
+  read -p "Are you sure? [y/N] " -n 1 -r
+  echo
+  if [[ $REPLY =~ ^[Yy]$ ]]; then
+    rm -rf "$(profile_dir "$name")"
+    echo -e "${GREEN}Removed profile '${name}'${NC}"
+  else
+    echo -e "${DIM}Cancelled${NC}"
+  fi
+}
+
+cmd_status() {
+  ensure_profiles_dir
+  local active
+  active=$(get_active)
+
+  if [[ -z "$active" ]]; then
+    echo -e "${DIM}No active profile${NC}"
+    echo -e "Create one with: ${CYAN}ccs add <name>${NC}"
+    return
+  fi
+
+  echo -e "${BOLD}Active profile:${NC} ${GREEN}${active}${NC}"
+  echo -e "${BOLD}Config dir:${NC}     $(profile_dir "$active")"
+  echo ""
+
+  # Show config dir contents
+  local dir
+  dir=$(profile_dir "$active")
+  if [[ -f "${dir}/settings.json" ]]; then
+    echo -e "${DIM}Has settings.json${NC}"
+  fi
+  if [[ -f "${dir}/.credentials.json" ]] || [[ -d "${dir}/sessions" ]]; then
+    echo -e "${DIM}Has stored credentials${NC}"
+  fi
+}
+
+cmd_run() {
+  local active
+  active=$(get_active)
+
+  if [[ -z "$active" ]]; then
+    die "No active profile. Set one with: ccs use <name>"
+  fi
+
+  local dir
+  dir=$(profile_dir "$active")
+
+  echo -e "${DIM}Using profile '${active}'${NC}"
+  CLAUDE_CONFIG_DIR="$dir" claude "$@"
+}
+
+cmd_shell_init() {
+  local shell_name="${1:-zsh}"
+
+  cat << 'SHELLEOF'
+# Claude Code Account Switcher - shell integration
+# Add this to your ~/.zshrc or ~/.bashrc
+
+claude() {
+  local active_file="$HOME/.claude-profiles/.active"
+  if [[ -f "$active_file" ]]; then
+    local profile
+    profile=$(cat "$active_file")
+    local profile_dir="$HOME/.claude-profiles/$profile"
+    if [[ -d "$profile_dir" ]]; then
+      CLAUDE_CONFIG_DIR="$profile_dir" command claude "$@"
+      return
+    fi
+  fi
+  # Fallback to default claude if no profile is active
+  command claude "$@"
+}
+SHELLEOF
+}
+
+cmd_import() {
+  local name="$1"
+  ensure_profiles_dir
+
+  # Validate name
+  if [[ ! "$name" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+    die "Profile name must contain only letters, numbers, hyphens, and underscores"
+  fi
+
+  if profile_exists "$name"; then
+    die "Profile '${name}' already exists"
+  fi
+
+  if [[ ! -d "${HOME}/.claude" ]]; then
+    die "No existing Claude config found at ~/.claude"
+  fi
+
+  local dir
+  dir=$(profile_dir "$name")
+
+  echo -e "${BLUE}Importing current Claude config into profile '${name}'...${NC}"
+  cp -R "${HOME}/.claude" "$dir"
+
+  # Also copy .claude.json if it exists (contains OAuth state)
+  if [[ -f "${HOME}/.claude.json" ]]; then
+    cp "${HOME}/.claude.json" "${dir}/.claude.json"
+    echo -e "${DIM}Copied OAuth state${NC}"
+  fi
+
+  echo -e "${GREEN}Imported current config as profile '${name}'${NC}"
+
+  # If no active profile, set this one
+  if [[ -z "$(get_active)" ]]; then
+    echo "$name" > "$ACTIVE_FILE"
+    echo -e "${DIM}Set as active profile${NC}"
+  fi
+}
+
+# ─── Usage ─────────────────────────────────────────────────────────────────────
+
+usage() {
+  echo -e "${BOLD}ccs${NC} - Claude Code Account Switcher ${DIM}v${VERSION}${NC}"
+  echo ""
+  echo -e "${BOLD}Usage:${NC}"
+  echo -e "  ccs ${CYAN}<command>${NC} [args]"
+  echo ""
+  echo -e "${BOLD}Commands:${NC}"
+  echo -e "  ${CYAN}list${NC}              List all profiles"
+  echo -e "  ${CYAN}add${NC} <name>        Create a new profile"
+  echo -e "  ${CYAN}import${NC} <name>     Import current ~/.claude config as a profile"
+  echo -e "  ${CYAN}login${NC} <name>      Log in to a profile's account"
+  echo -e "  ${CYAN}use${NC} <name>        Switch to a profile"
+  echo -e "  ${CYAN}remove${NC} <name>     Delete a profile"
+  echo -e "  ${CYAN}status${NC}            Show active profile info"
+  echo -e "  ${CYAN}run${NC} [args...]     Run claude with the active profile"
+  echo -e "  ${CYAN}shell-init${NC}        Print shell integration (add to ~/.zshrc)"
+  echo -e "  ${CYAN}help${NC}              Show this help"
+  echo ""
+  echo -e "${BOLD}Quick start:${NC}"
+  echo -e "  ${DIM}# Import your current account${NC}"
+  echo -e "  ccs import personal"
+  echo -e ""
+  echo -e "  ${DIM}# Add a work account${NC}"
+  echo -e "  ccs add work"
+  echo -e "  ccs login work"
+  echo -e ""
+  echo -e "  ${DIM}# Switch between them${NC}"
+  echo -e "  ccs use personal"
+  echo -e "  ccs use work"
+  echo -e ""
+  echo -e "  ${DIM}# Optional: auto-switch when running 'claude'${NC}"
+  echo -e "  eval \"\$(ccs shell-init)\"  ${DIM}# or add to ~/.zshrc${NC}"
+}
+
+# ─── Main ──────────────────────────────────────────────────────────────────────
+
+main() {
+  local cmd="${1:-help}"
+  shift || true
+
+  case "$cmd" in
+    list|ls)        cmd_list ;;
+    add|create)     [[ $# -ge 1 ]] || die "Usage: ccs add <name>"; cmd_add "$1" ;;
+    import)         [[ $# -ge 1 ]] || die "Usage: ccs import <name>"; cmd_import "$1" ;;
+    login)          [[ $# -ge 1 ]] || die "Usage: ccs login <name>"; cmd_login "$1" ;;
+    use|switch)     [[ $# -ge 1 ]] || die "Usage: ccs use <name>"; cmd_use "$1" ;;
+    remove|rm)      [[ $# -ge 1 ]] || die "Usage: ccs remove <name>"; cmd_remove "$1" ;;
+    status|st)      cmd_status ;;
+    run)            cmd_run "$@" ;;
+    shell-init|init) cmd_shell_init "$@" ;;
+    help|--help|-h) usage ;;
+    version|--version|-v) echo "ccs v${VERSION}" ;;
+    *)              die "Unknown command: ${cmd}. Run 'ccs help' for usage." ;;
+  esac
+}
+
+main "$@"
