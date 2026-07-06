@@ -451,6 +451,49 @@ cmd_schedule_cron() {
   echo -e "${DIM}Cron: ${spec}${NC}"
 }
 
+cmd_schedule_list() {
+  ensure_schedules_dir
+  local metas
+  metas=$(find "$SCHEDULES_DIR" -mindepth 1 -maxdepth 1 -name '*.meta' 2>/dev/null | sort)
+
+  if [[ -z "$metas" ]]; then
+    echo -e "${DIM}No scheduled jobs. Create one with:${NC}"
+    echo -e "  ${CYAN}ccs schedule once \"in 30 minutes\" \"your prompt\"${NC}"
+    return
+  fi
+
+  echo -e "${BOLD}Scheduled jobs${NC}"
+  echo ""
+  while IFS= read -r meta_file; do
+    local id type profile spec prompt_preview
+    id=$(basename "$meta_file" .meta)
+    type=$(grep '^type=' "$meta_file" | cut -d= -f2-)
+    profile=$(grep '^profile=' "$meta_file" | cut -d= -f2-)
+    spec=$(grep '^spec=' "$meta_file" | cut -d= -f2-)
+    prompt_preview=$(head -c 60 "$(job_prompt_file "$id")" 2>/dev/null)
+    echo -e "  ${GREEN}${id}${NC} ${DIM}(${type})${NC} profile=${profile} spec=[${spec}]"
+    echo -e "    ${DIM}${prompt_preview}${NC}"
+  done <<< "$metas"
+  echo ""
+}
+
+cmd_schedule_remove() {
+  local id="$1"
+  job_exists "$id" || die "No scheduled job with id '${id}'"
+
+  crontab_remove_id "$id"
+  rm -f "$(job_meta_file "$id")" "$(job_prompt_file "$id")" "$(job_log_file "$id")"
+
+  echo -e "${GREEN}Removed scheduled job '${id}'${NC}"
+}
+
+cmd_schedule_logs() {
+  local id="$1" log
+  log=$(job_log_file "$id")
+  [[ -f "$log" ]] || die "No log for job '${id}'"
+  cat "$log"
+}
+
 cmd_schedule() {
   local sub="${1:-help}"
   shift || true
@@ -475,11 +518,17 @@ cmd_schedule() {
       fi
       cmd_schedule_cron "$spec" "$prompt" "$profile"
       ;;
+    list|ls)     cmd_schedule_list ;;
+    remove|rm)   [[ $# -ge 1 ]] || die "Usage: ccs schedule remove <id>"; cmd_schedule_remove "$1" ;;
+    logs)        [[ $# -ge 1 ]] || die "Usage: ccs schedule logs <id>"; cmd_schedule_logs "$1" ;;
     ""|help)
       echo -e "${BOLD}ccs schedule${NC} - schedule Claude Code prompts"
       echo ""
       echo -e "  ${CYAN}once${NC} <when> <prompt> [--profile name]   Run once at a future time"
       echo -e "  ${CYAN}cron${NC} <spec> <prompt> [--profile name]   Run on a recurring cron schedule"
+      echo -e "  ${CYAN}list${NC}                                    List scheduled jobs"
+      echo -e "  ${CYAN}remove${NC} <id>                             Cancel a scheduled job"
+      echo -e "  ${CYAN}logs${NC} <id>                                Show a job's log"
       echo ""
       echo -e "${DIM}<when>: \"YYYY-MM-DD HH:MM\", \"today HH:MM\", \"tomorrow HH:MM\", \"in N minutes|hours|days\"${NC}"
       ;;

@@ -96,5 +96,26 @@ assert_contains "schedule cron reports success" "$out" "Scheduled recurring job"
 
 assert_fails "schedule cron rejects a bad spec" "$CCS" schedule cron "* * *" "bad spec" --profile testprofile
 
+list_out=$("$CCS" schedule list)
+assert_contains "list shows once job" "$list_out" "$id_once"
+assert_contains "list shows cron job" "$list_out" "$id_cron"
+
+assert_fails "logs fails for a nonexistent id" "$CCS" schedule logs "nonexistent-id-xyz"
+assert_fails "remove fails for a nonexistent id" "$CCS" schedule remove "nonexistent-id-xyz"
+
+"$CCS" schedule remove "$id_cron"
+crontab_out=$(crontab -l 2>/dev/null || true)
+if [[ "$crontab_out" == *"ccs-schedule:${id_cron}"* ]]; then
+  echo "FAIL - remove deletes the crontab line"; FAIL=$((FAIL+1))
+else
+  echo "ok - remove deletes the crontab line"; PASS=$((PASS+1))
+fi
+list_out=$("$CCS" schedule list)
+if [[ "$list_out" == *"$id_cron"* ]]; then
+  echo "FAIL - removed job no longer appears in list"; FAIL=$((FAIL+1))
+else
+  echo "ok - removed job no longer appears in list"; PASS=$((PASS+1))
+fi
+
 echo ""
-echo "== Task 4 checkpoint: ${PASS} passed, ${FAIL} failed =="
+echo "== Task 5 checkpoint: ${PASS} passed, ${FAIL} failed =="
