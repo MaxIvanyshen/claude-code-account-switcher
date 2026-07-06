@@ -47,6 +47,84 @@ die() {
   exit 1
 }
 
+# ─── Schedule helpers ───────────────────────────────────────────────────────────
+
+ensure_schedules_dir() {
+  mkdir -p "$SCHEDULES_DIR" "$SCHEDULES_LOG_DIR"
+}
+
+new_job_id() {
+  echo "$(date +%s)_${RANDOM}"
+}
+
+job_meta_file() { echo "${SCHEDULES_DIR}/$1.meta"; }
+job_prompt_file() { echo "${SCHEDULES_DIR}/$1.prompt"; }
+job_log_file() { echo "${SCHEDULES_LOG_DIR}/$1.log"; }
+job_exists() { [[ -f "$(job_meta_file "$1")" ]]; }
+
+require_crontab() {
+  command -v crontab >/dev/null 2>&1 || die "crontab command not found on this system"
+}
+
+resolve_claude_bin() {
+  command -v claude 2>/dev/null || die "claude command not found. Install Claude Code first."
+}
+
+resolve_ccs_bin() {
+  local self="$0"
+  if [[ "$self" != */* ]]; then
+    self=$(command -v "$self" 2>/dev/null) || die "Could not resolve ccs's own path"
+  fi
+  local dir
+  dir=$(cd "$(dirname "$self")" && pwd -P) || die "Could not resolve ccs's own path"
+  echo "${dir}/$(basename "$self")"
+}
+
+resolve_schedule_profile() {
+  local given="$1"
+  local profile="${given:-$(get_active)}"
+  [[ -n "$profile" ]] || die "No active profile and no --profile given"
+  profile_exists "$profile" || die "Profile '${profile}' does not exist"
+  echo "$profile"
+}
+
+crontab_add_line() {
+  local line="$1"
+  { crontab -l 2>/dev/null || true; printf '%s\n' "$line"; } | crontab -
+}
+
+crontab_remove_id() {
+  local id="$1"
+  local existing filtered
+  existing=$(crontab -l 2>/dev/null || true)
+  filtered=$(printf '%s\n' "$existing" | grep -v "# ccs-schedule:${id}\$" || true)
+  if [[ -n "$filtered" ]]; then
+    printf '%s\n' "$filtered" | crontab -
+  else
+    crontab -r 2>/dev/null || true
+  fi
+}
+
+register_job() {
+  local id="$1" type="$2" profile="$3" claude_bin="$4" spec="$5" prompt="$6" ccs_bin="$7"
+
+  {
+    echo "type=${type}"
+    echo "profile=${profile}"
+    echo "claude_bin=${claude_bin}"
+    echo "spec=${spec}"
+    echo "created=$(date +%s)"
+  } > "$(job_meta_file "$id")"
+
+  printf '%s' "$prompt" > "$(job_prompt_file "$id")"
+
+  local log
+  log=$(job_log_file "$id")
+  touch "$log"
+
+  crontab_add_line "${spec} ${ccs_bin} schedule _run-job ${id} >> ${log} 2>&1 # ccs-schedule:${id}"
+}
+
 # ─── Commands ──────────────────────────────────────────────────────────────────
 
 cmd_list() {
