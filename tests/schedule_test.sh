@@ -117,5 +117,33 @@ else
   echo "ok - removed job no longer appears in list"; PASS=$((PASS+1))
 fi
 
+out=$("$CCS" schedule once "in 10 minutes" "hello run-job" --profile testprofile)
+id_runjob=$(grep -oE "job '[^']+'" <<< "$out" | head -1 | sed "s/job '//;s/'//")
+CREATED_JOB_IDS+=("$id_runjob")
+
+# Real cron redirects stdout/stderr to the log via the crontab line itself
+# (`>> log 2>&1`), not something _run-job does on its own; replicate that
+# here since we're invoking _run-job directly instead of through cron.
+"$CCS" schedule _run-job "$id_runjob" >> "$(job_log_file "$id_runjob")" 2>&1
+log_out=$("$CCS" schedule logs "$id_runjob")
+assert_contains "run-job invoked the fake claude binary" "$log_out" "FAKE_CLAUDE_CALLED"
+assert_contains "run-job passed --permission-mode auto" "$log_out" "--permission-mode auto"
+assert_contains "run-job passed the prompt" "$log_out" "hello run-job"
+
+crontab_out=$(crontab -l 2>/dev/null || true)
+if [[ "$crontab_out" == *"ccs-schedule:${id_runjob}"* ]]; then
+  echo "FAIL - once job removes itself from crontab after running"; FAIL=$((FAIL+1))
+else
+  echo "ok - once job removes itself from crontab after running"; PASS=$((PASS+1))
+fi
+if [[ -f "$(job_meta_file "$id_runjob")" ]]; then
+  echo "FAIL - once job's meta file is deleted after running"; FAIL=$((FAIL+1))
+else
+  echo "ok - once job's meta file is deleted after running"; PASS=$((PASS+1))
+fi
+# log itself must survive so 'ccs schedule logs' still works post-run
+"$CCS" schedule logs "$id_runjob" >/dev/null
+echo "ok - log file survives after a once job completes"; PASS=$((PASS+1))
+
 echo ""
-echo "== Task 5 checkpoint: ${PASS} passed, ${FAIL} failed =="
+echo "== Task 6 checkpoint: ${PASS} passed, ${FAIL} failed =="

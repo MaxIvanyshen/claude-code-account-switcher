@@ -494,6 +494,39 @@ cmd_schedule_logs() {
   cat "$log"
 }
 
+cmd_schedule_run_job() {
+  local id="$1" meta
+  meta=$(job_meta_file "$id")
+
+  if [[ ! -f "$meta" ]]; then
+    echo "[ccs schedule] job '${id}' has no meta file, skipping" >&2
+    exit 1
+  fi
+
+  local type profile claude_bin prompt dir status
+  type=$(grep '^type=' "$meta" | cut -d= -f2-)
+  profile=$(grep '^profile=' "$meta" | cut -d= -f2-)
+  claude_bin=$(grep '^claude_bin=' "$meta" | cut -d= -f2-)
+  prompt=$(cat "$(job_prompt_file "$id")" 2>/dev/null || echo "")
+  dir=$(profile_dir "$profile")
+
+  echo "--- run at $(date '+%Y-%m-%d %H:%M:%S') ---"
+
+  status=0
+  CLAUDE_CONFIG_DIR="$dir" "$claude_bin" -p --permission-mode auto "$prompt" || status=$?
+  if [[ "$status" -ne 0 ]]; then
+    echo "[ccs schedule] claude exited with status ${status}" >&2
+  fi
+
+  # Always clean up a 'once' job's crontab line, even on failure: cron specs
+  # have no year field, so a lingering 'once' entry would otherwise fire
+  # again on the same day/time next year.
+  if [[ "$type" == "once" ]]; then
+    crontab_remove_id "$id"
+    rm -f "$(job_meta_file "$id")" "$(job_prompt_file "$id")"
+  fi
+}
+
 cmd_schedule() {
   local sub="${1:-help}"
   shift || true
@@ -521,6 +554,7 @@ cmd_schedule() {
     list|ls)     cmd_schedule_list ;;
     remove|rm)   [[ $# -ge 1 ]] || die "Usage: ccs schedule remove <id>"; cmd_schedule_remove "$1" ;;
     logs)        [[ $# -ge 1 ]] || die "Usage: ccs schedule logs <id>"; cmd_schedule_logs "$1" ;;
+    _run-job)    [[ $# -ge 1 ]] || die "Usage: ccs schedule _run-job <id>"; cmd_schedule_run_job "$1" ;;
     ""|help)
       echo -e "${BOLD}ccs schedule${NC} - schedule Claude Code prompts"
       echo ""
