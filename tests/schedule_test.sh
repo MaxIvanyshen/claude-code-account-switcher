@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Tests for ccs schedule.
+# Sandboxes profile storage; touches the REAL crontab only via uniquely
+# ccs-schedule:<id>-tagged lines, and cleans everything up on exit.
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CCS="${SCRIPT_DIR}/ccs"
+
+export CCS_PROFILES_DIR
+CCS_PROFILES_DIR="$(mktemp -d)"
+
+FAKE_BIN_DIR="$(mktemp -d)"
+cat > "${FAKE_BIN_DIR}/claude" <<'EOF'
+#!/usr/bin/env bash
+echo "FAKE_CLAUDE_CALLED args=$*"
+EOF
+chmod +x "${FAKE_BIN_DIR}/claude"
+export PATH="${FAKE_BIN_DIR}:${PATH}"
+
+PASS=0
+FAIL=0
+CREATED_JOB_IDS=()
+SENTINEL_TAG="ccs-test-sentinel-$$"
+
+cleanup() {
+  for id in "${CREATED_JOB_IDS[@]:-}"; do
+    [[ -n "$id" ]] && "$CCS" schedule remove "$id" >/dev/null 2>&1 || true
+  done
+  local existing filtered
+  existing=$(crontab -l 2>/dev/null || true)
+  filtered=$(printf '%s\n' "$existing" | grep -v "$SENTINEL_TAG" || true)
+  if [[ -n "$filtered" ]]; then
+    printf '%s\n' "$filtered" | crontab - 2>/dev/null || true
+  else
+    crontab -r 2>/dev/null || true
+  fi
+  rm -rf "$CCS_PROFILES_DIR" "$FAKE_BIN_DIR"
+}
+trap cleanup EXIT
+
+assert_eq() {
+  local desc="$1" expected="$2" actual="$3"
+  if [[ "$expected" == "$actual" ]]; then
+    echo "ok - $desc"; PASS=$((PASS+1))
+  else
+    echo "FAIL - $desc: expected [$expected] got [$actual]"; FAIL=$((FAIL+1))
+  fi
+}
+
+assert_contains() {
+  local desc="$1" haystack="$2" needle="$3"
+  if [[ "$haystack" == *"$needle"* ]]; then
+    echo "ok - $desc"; PASS=$((PASS+1))
+  else
+    echo "FAIL - $desc: expected to find [$needle]"; FAIL=$((FAIL+1))
+  fi
+}
+
+assert_fails() {
+  local desc="$1"; shift
+  # Run in a subshell: some assertions call shell functions (resolve_when)
+  # whose die() does `exit`, which must not kill this whole test script.
+  if ( "$@" ) >/dev/null 2>&1; then
+    echo "FAIL - $desc: expected non-zero exit"; FAIL=$((FAIL+1))
+  else
+    echo "ok - $desc"; PASS=$((PASS+1))
+  fi
+}
+
+# --- unit tests: time parsing (function-level, via sourcing) ---
+source "$CCS"
+
+spec=$(resolve_when "in 5 minutes")
+assert_eq "resolve_when('in 5 minutes') has 5 cron fields" "5" "$(awk '{print NF}' <<< "$spec")"
+
+assert_fails "resolve_when rejects a past date" resolve_when "2020-01-01 00:00"
+assert_fails "resolve_when rejects unparseable input" resolve_when "not a real time"
+
+echo ""
+echo "== Task 3 checkpoint: ${PASS} passed, ${FAIL} failed =="
