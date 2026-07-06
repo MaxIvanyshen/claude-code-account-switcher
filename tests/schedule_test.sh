@@ -77,5 +77,24 @@ assert_eq "resolve_when('in 5 minutes') has 5 cron fields" "5" "$(awk '{print NF
 assert_fails "resolve_when rejects a past date" resolve_when "2020-01-01 00:00"
 assert_fails "resolve_when rejects unparseable input" resolve_when "not a real time"
 
+# --- setup: a test profile in the sandboxed CCS_PROFILES_DIR ---
+"$CCS" add testprofile >/dev/null
+
+# --- integration tests: schedule once / cron ---
+out=$("$CCS" schedule once "in 10 minutes" "hello once" --profile testprofile)
+id_once=$(grep -oE "job '[^']+'" <<< "$out" | head -1 | sed "s/job '//;s/'//")
+CREATED_JOB_IDS+=("$id_once")
+assert_contains "schedule once reports success" "$out" "Scheduled one-off job"
+
+crontab_out=$(crontab -l 2>/dev/null || true)
+assert_contains "crontab contains tagged line for once job" "$crontab_out" "ccs-schedule:${id_once}"
+
+out=$("$CCS" schedule cron "0 9 * * *" "hello cron" --profile testprofile)
+id_cron=$(grep -oE "job '[^']+'" <<< "$out" | head -1 | sed "s/job '//;s/'//")
+CREATED_JOB_IDS+=("$id_cron")
+assert_contains "schedule cron reports success" "$out" "Scheduled recurring job"
+
+assert_fails "schedule cron rejects a bad spec" "$CCS" schedule cron "* * *" "bad spec" --profile testprofile
+
 echo ""
-echo "== Task 3 checkpoint: ${PASS} passed, ${FAIL} failed =="
+echo "== Task 4 checkpoint: ${PASS} passed, ${FAIL} failed =="

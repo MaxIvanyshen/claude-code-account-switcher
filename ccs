@@ -414,6 +414,79 @@ cmd_import() {
   fi
 }
 
+cmd_schedule_once() {
+  local when="$1" prompt="$2" profile_arg="${3:-}"
+  ensure_profiles_dir; ensure_schedules_dir; require_crontab
+
+  local profile claude_bin ccs_bin id spec
+  profile=$(resolve_schedule_profile "$profile_arg")
+  spec=$(resolve_when "$when")
+  claude_bin=$(resolve_claude_bin)
+  ccs_bin=$(resolve_ccs_bin)
+  id=$(new_job_id)
+
+  register_job "$id" "once" "$profile" "$claude_bin" "$spec" "$prompt" "$ccs_bin"
+
+  echo -e "${GREEN}Scheduled one-off job '${id}'${NC} for profile '${profile}'"
+  echo -e "${DIM}Runs at cron fields: ${spec}${NC}"
+}
+
+cmd_schedule_cron() {
+  local spec="$1" prompt="$2" profile_arg="${3:-}"
+  ensure_profiles_dir; ensure_schedules_dir; require_crontab
+
+  local field_count
+  field_count=$(awk '{print NF}' <<< "$spec")
+  [[ "$field_count" == "5" ]] || die "Cron spec must have exactly 5 fields (min hour dom mon dow), got: '${spec}'"
+
+  local profile claude_bin ccs_bin id
+  profile=$(resolve_schedule_profile "$profile_arg")
+  claude_bin=$(resolve_claude_bin)
+  ccs_bin=$(resolve_ccs_bin)
+  id=$(new_job_id)
+
+  register_job "$id" "cron" "$profile" "$claude_bin" "$spec" "$prompt" "$ccs_bin"
+
+  echo -e "${GREEN}Scheduled recurring job '${id}'${NC} for profile '${profile}'"
+  echo -e "${DIM}Cron: ${spec}${NC}"
+}
+
+cmd_schedule() {
+  local sub="${1:-help}"
+  shift || true
+  case "$sub" in
+    once)
+      [[ $# -ge 2 ]] || die "Usage: ccs schedule once <when> <prompt> [--profile <name>]"
+      local when="$1" prompt="$2" profile=""
+      shift 2
+      if [[ "${1:-}" == "--profile" ]]; then
+        profile="${2:-}"
+        [[ -n "$profile" ]] || die "Usage: ccs schedule once <when> <prompt> --profile <name>"
+      fi
+      cmd_schedule_once "$when" "$prompt" "$profile"
+      ;;
+    cron)
+      [[ $# -ge 2 ]] || die "Usage: ccs schedule cron <spec> <prompt> [--profile <name>]"
+      local spec="$1" prompt="$2" profile=""
+      shift 2
+      if [[ "${1:-}" == "--profile" ]]; then
+        profile="${2:-}"
+        [[ -n "$profile" ]] || die "Usage: ccs schedule cron <spec> <prompt> --profile <name>"
+      fi
+      cmd_schedule_cron "$spec" "$prompt" "$profile"
+      ;;
+    ""|help)
+      echo -e "${BOLD}ccs schedule${NC} - schedule Claude Code prompts"
+      echo ""
+      echo -e "  ${CYAN}once${NC} <when> <prompt> [--profile name]   Run once at a future time"
+      echo -e "  ${CYAN}cron${NC} <spec> <prompt> [--profile name]   Run on a recurring cron schedule"
+      echo ""
+      echo -e "${DIM}<when>: \"YYYY-MM-DD HH:MM\", \"today HH:MM\", \"tomorrow HH:MM\", \"in N minutes|hours|days\"${NC}"
+      ;;
+    *) die "Unknown schedule subcommand: ${sub}. Run 'ccs schedule help' for usage." ;;
+  esac
+}
+
 # ─── Usage ─────────────────────────────────────────────────────────────────────
 
 usage() {
@@ -431,6 +504,7 @@ usage() {
   echo -e "  ${CYAN}remove${NC} <name>     Delete a profile"
   echo -e "  ${CYAN}status${NC}            Show active profile info"
   echo -e "  ${CYAN}run${NC} [args...]     Run claude with the active profile"
+  echo -e "  ${CYAN}schedule${NC} <sub>    Schedule prompts to run later (see 'ccs schedule help')"
   echo -e "  ${CYAN}shell-init${NC}        Print shell integration (add to ~/.zshrc)"
   echo -e "  ${CYAN}help${NC}              Show this help"
   echo ""
@@ -465,6 +539,7 @@ main() {
     remove|rm)      [[ $# -ge 1 ]] || die "Usage: ccs remove <name>"; cmd_remove "$1" ;;
     status|st)      cmd_status ;;
     run)            cmd_run "$@" ;;
+    schedule)       cmd_schedule "$@" ;;
     shell-init|init) cmd_shell_init "$@" ;;
     help|--help|-h) usage ;;
     version|--version|-v) echo "ccs v${VERSION}" ;;
@@ -472,6 +547,6 @@ main() {
   esac
 }
 
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+if [[ "${BASH_SOURCE[0]:-}" == "${0}" ]]; then
   main "$@"
 fi
