@@ -5,8 +5,10 @@
 set -euo pipefail
 
 VERSION="1.0.0"
-PROFILES_DIR="${HOME}/.claude-profiles"
+PROFILES_DIR="${CCS_PROFILES_DIR:-${HOME}/.claude-profiles}"
 ACTIVE_FILE="${PROFILES_DIR}/.active"
+SCHEDULES_DIR="${PROFILES_DIR}/schedules"
+SCHEDULES_LOG_DIR="${SCHEDULES_DIR}/logs"
 
 # Colors
 RED='\033[0;31m'
@@ -322,4 +324,6 @@ main() {
   esac
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  main "$@"
+fi
