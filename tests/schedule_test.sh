@@ -80,6 +80,9 @@ assert_fails "resolve_when rejects unparseable input" resolve_when "not a real t
 # --- setup: a test profile in the sandboxed CCS_PROFILES_DIR ---
 "$CCS" add testprofile >/dev/null
 
+# A pre-existing, unrelated crontab entry must survive untouched.
+{ crontab -l 2>/dev/null || true; echo "* * * * * /bin/true # ${SENTINEL_TAG}"; } | crontab -
+
 # --- integration tests: schedule once / cron ---
 out=$("$CCS" schedule once "in 10 minutes" "hello once" --profile testprofile)
 id_once=$(grep -oE "job '[^']+'" <<< "$out" | head -1 | sed "s/job '//;s/'//")
@@ -145,5 +148,45 @@ fi
 "$CCS" schedule logs "$id_runjob" >/dev/null
 echo "ok - log file survives after a once job completes"; PASS=$((PASS+1))
 
+final_crontab=$(crontab -l 2>/dev/null || true)
+assert_contains "unrelated crontab entries survive add/remove cycles" "$final_crontab" "$SENTINEL_TAG"
+
 echo ""
-echo "== Task 6 checkpoint: ${PASS} passed, ${FAIL} failed =="
+echo "Running a real end-to-end test: scheduling a job for 'in 1 minute' and waiting for cron to fire it..."
+# macOS blocks cron from executing scripts under ~/Documents, ~/Desktop, and
+# ~/Downloads unless cron itself has been granted Full Disk Access (a TCC
+# restriction unrelated to ccs). A repo checkout commonly lives under
+# ~/Documents, which would make this specific test fail there for reasons
+# that have nothing to do with the code under test. Run this one check
+# against a copy of ccs placed outside those protected folders instead, so
+# the test's outcome reflects cron's actual behavior, not where the repo
+# happens to be checked out.
+E2E_BIN_DIR="$(mktemp -d)"
+cp "$CCS" "${E2E_BIN_DIR}/ccs"
+chmod +x "${E2E_BIN_DIR}/ccs"
+
+out=$("${E2E_BIN_DIR}/ccs" schedule once "in 1 minute" "hello e2e" --profile testprofile)
+id_e2e=$(grep -oE "job '[^']+'" <<< "$out" | head -1 | sed "s/job '//;s/'//")
+CREATED_JOB_IDS+=("$id_e2e")
+
+fired=0
+for _ in $(seq 1 18); do
+  sleep 5
+  log_out=$("$CCS" schedule logs "$id_e2e" 2>/dev/null || echo "")
+  if [[ "$log_out" == *"FAKE_CLAUDE_CALLED"* ]]; then
+    fired=1
+    break
+  fi
+done
+
+if [[ "$fired" -eq 1 ]]; then
+  echo "ok - real cron fired the scheduled job within 90s"; PASS=$((PASS+1))
+else
+  echo "FAIL - real cron did not fire the scheduled job within 90s"; FAIL=$((FAIL+1))
+fi
+
+rm -rf "$E2E_BIN_DIR"
+
+echo ""
+echo "== TOTAL: ${PASS} passed, ${FAIL} failed =="
+[[ "$FAIL" -eq 0 ]]

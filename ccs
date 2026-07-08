@@ -101,7 +101,7 @@ crontab_remove_id() {
   if [[ -n "$filtered" ]]; then
     printf '%s\n' "$filtered" | crontab -
   else
-    crontab -r 2>/dev/null || true
+    crontab -r 2>/dev/null
   fi
 }
 
@@ -122,7 +122,11 @@ register_job() {
   log=$(job_log_file "$id")
   touch "$log"
 
-  crontab_add_line "${spec} ${ccs_bin} schedule _run-job ${id} >> ${log} 2>&1 # ccs-schedule:${id}"
+  # Cron does not inherit this shell's exported env vars, so bake in the
+  # profiles dir explicitly rather than relying on CCS_PROFILES_DIR being
+  # set when the job actually fires. Consistent with baking in profile and
+  # claude_bin: everything a job needs is fixed at creation time.
+  crontab_add_line "${spec} CCS_PROFILES_DIR=${PROFILES_DIR} ${ccs_bin} schedule _run-job ${id} >> ${log} 2>&1 # ccs-schedule:${id}"
 }
 
 to_epoch_explicit() {
@@ -518,12 +522,21 @@ cmd_schedule_run_job() {
     echo "[ccs schedule] claude exited with status ${status}" >&2
   fi
 
-  # Always clean up a 'once' job's crontab line, even on failure: cron specs
-  # have no year field, so a lingering 'once' entry would otherwise fire
-  # again on the same day/time next year.
+  # Attempt to clean up a 'once' job's crontab line even on a claude
+  # failure: cron specs have no year field, so a lingering 'once' entry
+  # would otherwise fire again on the same day/time next year. Only delete
+  # the job's meta/prompt files if the crontab removal actually succeeded —
+  # some environments block a cron-spawned process from writing its own
+  # crontab even though interactive removal works fine. If that happens,
+  # keep the job files around so it stays visible to 'ccs schedule list'
+  # and retryable via 'ccs schedule remove <id>' instead of becoming a
+  # silent, permanently untracked crontab entry.
   if [[ "$type" == "once" ]]; then
-    crontab_remove_id "$id"
-    rm -f "$(job_meta_file "$id")" "$(job_prompt_file "$id")"
+    if crontab_remove_id "$id"; then
+      rm -f "$(job_meta_file "$id")" "$(job_prompt_file "$id")"
+    else
+      echo "[ccs schedule] could not remove crontab entry for '${id}'; run 'ccs schedule remove ${id}' to retry" >&2
+    fi
   fi
 }
 
