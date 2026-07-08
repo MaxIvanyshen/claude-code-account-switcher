@@ -125,8 +125,14 @@ register_job() {
   # Cron does not inherit this shell's exported env vars, so bake in the
   # profiles dir explicitly rather than relying on CCS_PROFILES_DIR being
   # set when the job actually fires. Consistent with baking in profile and
-  # claude_bin: everything a job needs is fixed at creation time.
-  crontab_add_line "${spec} CCS_PROFILES_DIR=${PROFILES_DIR} ${ccs_bin} schedule _run-job ${id} >> ${log} 2>&1 # ccs-schedule:${id}"
+  # claude_bin: everything a job needs is fixed at creation time. Paths are
+  # single-quoted since the crontab line is parsed as a shell command by
+  # cron, and PROFILES_DIR/ccs_bin/log can contain spaces (e.g. a HOME with
+  # a space in it).
+  if ! crontab_add_line "${spec} CCS_PROFILES_DIR='${PROFILES_DIR}' '${ccs_bin}' schedule _run-job ${id} >> '${log}' 2>&1 # ccs-schedule:${id}"; then
+    rm -f "$(job_meta_file "$id")" "$(job_prompt_file "$id")" "$log"
+    die "Could not install crontab entry for job '${id}'"
+  fi
 }
 
 to_epoch_explicit() {
@@ -485,7 +491,10 @@ cmd_schedule_remove() {
   local id="$1"
   job_exists "$id" || die "No scheduled job with id '${id}'"
 
-  crontab_remove_id "$id"
+  # Best-effort under set -e: the user explicitly asked to remove this job,
+  # so local files must be cleaned up even if the crontab write itself fails
+  # (e.g. crontab -r exits non-zero on an already-empty crontab).
+  crontab_remove_id "$id" || true
   rm -f "$(job_meta_file "$id")" "$(job_prompt_file "$id")" "$(job_log_file "$id")"
 
   echo -e "${GREEN}Removed scheduled job '${id}'${NC}"
